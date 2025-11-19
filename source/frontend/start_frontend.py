@@ -42,15 +42,29 @@ def get_api_gateway_config(region=None):
         # Get the API URL from the API Gateway response
         api_url = f"https://{api_id}.execute-api.{apigateway.meta.region_name}.amazonaws.com/prod/analyze"
         
-        # Find the API key
+        # Find the API key by checking which one is actually associated with a usage plan
         api_keys = apigateway.get_api_keys()
         api_key = None
         
-        for key in api_keys.get('items', []):
-            if 'video-engagement-optimizer' in key.get('name', ''):
-                key_response = apigateway.get_api_key(apiKey=key['id'], includeValue=True)
-                api_key = key_response.get('value')
-                break
+        # Get all usage plans to find which API key is actually in use
+        usage_plans = apigateway.get_usage_plans()
+        
+        for plan in usage_plans.get('items', []):
+            # Check if this usage plan is associated with our API
+            api_stages = plan.get('apiStages', [])
+            if any(stage.get('apiId') == api_id for stage in api_stages):
+                print(f'Found usage plan: {plan.get("name")} associated with our API')
+                
+                # Get the API keys for this usage plan
+                plan_keys = apigateway.get_usage_plan_keys(usagePlanId=plan['id'])
+                
+                for key_info in plan_keys.get('items', []):
+                    if 'video-engagement-optimizer' in key_info.get('name', ''):
+                        api_key = key_info.get('value')
+                        break
+                
+                if api_key:
+                    break
         
         if not api_key:
             print("❌ API key not found")

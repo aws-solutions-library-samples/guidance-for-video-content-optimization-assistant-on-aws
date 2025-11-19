@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: "Video Engagement Optimizer - Networking Infrastructure (VPC, API Gateway)"
+Description: "Video Engagement Optimizer - Networking Infrastructure (VPC, API Gateway) (SO9657)"
 
 # ============================================================================
 # PARAMETERS SECTION
@@ -468,10 +468,10 @@ Resources:
           def get_agent_runtime_arn():
               """Dynamically look up the AgentCore runtime ARN by name."""
               try:
-                  client = boto3.client('bedrock-agentcore')
+                  client = boto3.client('bedrock-agentcore-control')
                   response = client.list_agent_runtimes()
                   
-                  for runtime in response.get('agentRuntimeSummaries', []):
+                  for runtime in response.get('agentRuntimes', []):
                       if runtime.get('agentRuntimeName') == 'videoEngagementAgentRuntime':
                           return runtime.get('agentRuntimeArn')
                   
@@ -539,7 +539,9 @@ Resources:
                       'statusCode': 200,
                       'headers': {
                           'Content-Type': 'application/json',
-                          'Access-Control-Allow-Origin': '*'
+                          'Access-Control-Allow-Origin': '*',
+                          'Access-Control-Allow-Headers': 'Content-Type,X-API-Key',
+                          'Access-Control-Allow-Methods': 'POST,OPTIONS'
                       },
                       'body': response_body,
                       'isBase64Encoded': False
@@ -551,7 +553,9 @@ Resources:
                       'statusCode': 500,
                       'headers': {
                           'Content-Type': 'application/json',
-                          'Access-Control-Allow-Origin': '*'
+                          'Access-Control-Allow-Origin': '*',
+                          'Access-Control-Allow-Headers': 'Content-Type,X-API-Key',
+                          'Access-Control-Allow-Methods': 'POST,OPTIONS'
                       },
                       'body': json.dumps({'error': f'Internal server error: {str(e)}'}),
                       'isBase64Encoded': False

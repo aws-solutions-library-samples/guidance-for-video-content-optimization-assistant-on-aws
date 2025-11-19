@@ -8,14 +8,12 @@ import json
 import os
 import time
 import boto3
+import argparse
 
 
-def get_api_config():
+def get_api_config(region):
     """Get API Gateway URL and API key dynamically."""
-    # Get region from AWS CLI config or environment
-    session = boto3.Session()
-    region = session.region_name or os.getenv('AWS_REGION', 'us-east-1')
-    
+    print(f'Using region: {region}')
     apigateway = boto3.client('apigateway', region_name=region)
     
     # Find the video engagement API
@@ -32,22 +30,39 @@ def get_api_config():
     
     api_url = f"https://{api_id}.execute-api.{region}.amazonaws.com/prod/analyze"
     
-    # Find the API key
+    # Find the API key by checking which one is actually associated with a usage plan
     api_keys = apigateway.get_api_keys()
     api_key = None
     
-    for key in api_keys.get('items', []):
-        if 'video-engagement-optimizer' in key.get('name', ''):
-            key_response = apigateway.get_api_key(apiKey=key['id'], includeValue=True)
-            api_key = key_response.get('value')
-            break
+    print(f'Found {len(api_keys.get("items", []))} API keys')
+    
+    # Get all usage plans to find which API key is actually in use
+    usage_plans = apigateway.get_usage_plans()
+    
+    for plan in usage_plans.get('items', []):
+        # Check if this usage plan is associated with our API
+        api_stages = plan.get('apiStages', [])
+        if any(stage.get('apiId') == api_id for stage in api_stages):
+            print(f'Found usage plan: {plan.get("name")} associated with our API')
+            
+            # Get the API keys for this usage plan
+            plan_keys = apigateway.get_usage_plan_keys(usagePlanId=plan['id'])
+            
+            for key_info in plan_keys.get('items', []):
+                if 'video-engagement-optimizer' in key_info.get('name', ''):
+                    api_key = key_info.get('value')
+                    print(f'  ✓ Using API key from usage plan: {key_info.get("name")} - {api_key}')
+                    break
+            
+            if api_key:
+                break
     
     return api_url, api_key, region
 
 
-def test_brand_voice_api(channel_name="MrBeast"):
+def test_brand_voice_api(channel_name="MrBeast", region="us-east-1"):
     """Test the streaming brand voice agent via API Gateway."""
-    url, api_key, region = get_api_config()
+    url, api_key, region = get_api_config(region)
     
     if not url or not api_key:
         print('❌ Could not find API Gateway configuration')
@@ -157,7 +172,11 @@ def poll_for_chunks(url, headers, stream_id):
 
 
 if __name__ == "__main__":
-    import sys
-    channel = sys.argv[1] if len(sys.argv) > 1 else "@amazonwebservices"
-    success = test_brand_voice_api(channel)
+    parser = argparse.ArgumentParser(description='Test the video engagement optimizer API')
+    parser.add_argument('channel_name', help='YouTube channel name to analyze (e.g., @amazonwebservices)')
+    parser.add_argument('--region', required=True, help='AWS region (e.g., us-east-1, us-west-2)')
+    
+    args = parser.parse_args()
+    
+    success = test_brand_voice_api(args.channel_name, args.region)
     exit(0 if success else 1)

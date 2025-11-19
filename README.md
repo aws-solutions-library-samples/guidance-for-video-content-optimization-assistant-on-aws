@@ -120,7 +120,31 @@ git clone https://github.com/aws-solutions-library-samples/guidance-for-video-co
 cd guidance-for-video-content-optimization-assistant-on-aws
 ```
 
-2. Deploy the CloudFormation stacks:
+2. Create S3 bucket for deployment packaging:
+
+```bash
+# Create unique bucket name using account ID and region
+ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+REGION=$(aws configure get region)
+BUCKET_NAME="video-engagement-optimizer-deploy-${ACCOUNT_ID}-${REGION}"
+
+# Create the bucket in the same region as deployment
+aws s3 mb s3://${BUCKET_NAME} --region ${REGION}
+```
+
+3. Package and upload source code:
+
+```bash
+# Create zip file from backend source
+cd source/backend
+zip -r ../../backend-source.zip .
+cd ../..
+
+# Upload source code to S3 bucket
+aws s3 cp backend-source.zip s3://${BUCKET_NAME}/backend-source.zip --region ${REGION}
+```
+
+4. Deploy the CloudFormation stacks:
 
 **Note: you must replace YOUR_YOUTUBE_API_KEY with a valid YouTube key**
 
@@ -131,17 +155,18 @@ aws cloudformation deploy \
   --stack-name video-engagement-optimizer-networking \
   --parameter-overrides YouTubeAPIKey=YOUR_YOUTUBE_API_KEY \
   --capabilities CAPABILITY_NAMED_IAM \
-  --region us-east-1
+  --region ${REGION}
 
 # Deploy core stack (ECR, CodeBuild, AgentCore Runtime, Lambda)
 aws cloudformation deploy \
   --template-file deployment/core-stack.yaml \
   --stack-name video-engagement-optimizer-core \
+  --parameter-overrides DeploymentBucket=${BUCKET_NAME} \
   --capabilities CAPABILITY_NAMED_IAM \
-  --region us-east-1
+  --region ${REGION}
 ```
 
-**Note**: Deployment takes approximately 15 minutes. CodeBuild will automatically build and deploy the agent container image from the GitHub repository.
+**Note**: Deployment takes approximately 15 minutes. CodeBuild will automatically build and deploy the agent container image from the uploaded source code.
 
 3. Test the API to validate deployment
 

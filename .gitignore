@@ -1,1 +1,4 @@
 .idea/
+deployment/packaged-core-stack.yaml
+*~
+*.zip

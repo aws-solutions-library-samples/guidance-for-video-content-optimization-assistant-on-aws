@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: "Video Engagement Optimizer - Core Infrastructure (AgentCore, Lambda, ECR)"
+Description: "Video Engagement Optimizer - Core Infrastructure (AgentCore, Lambda, ECR) (SO9657)"
 
 # ============================================================================
 # PARAMETERS SECTION
@@ -9,6 +9,10 @@ Parameters:
     Type: String
     Description: "Name of the networking stack to import values from"
     Default: "video-engagement-optimizer-networking"
+
+  DeploymentBucket:
+    Type: String
+    Description: "S3 bucket containing the source code zip file"
 
   AgentName:
     Type: String
@@ -231,6 +235,12 @@ Resources:
                 Resource:
                   - !GetAtt ECRRepository.Arn
                   - "*"
+              - Sid: S3DeploymentBucketAccess
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                Resource: !Sub "arn:aws:s3:::${DeploymentBucket}/*"
 
       Tags:
         - Key: Name
@@ -475,7 +485,8 @@ Resources:
           - Name: STACK_NAME
             Value: !Ref AWS::StackName
       Source:
-        Type: NO_SOURCE
+        Type: S3
+        Location: !Sub "${DeploymentBucket}/backend-source.zip"
         BuildSpec: |
           version: 0.2
           phases:
@@ -483,14 +494,10 @@ Resources:
               commands:
                 - echo Logging in to Amazon ECR...
                 - aws ecr get-login-password --region $AWS_DEFAULT_REGION | docker login --username AWS --password-stdin $AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com
-                - echo Cloning repository...
-                - git clone https://github.com/aws-solutions-library-samples/guidance-for-video-content-optimization-assistant-on-aws.git repo
-                - cd repo
             build:
               commands:
                 - echo Build started on `date`
                 - echo Building the Docker image for brand voice agent ARM64...
-                - cd source/backend
                 - ls -la
                 - echo Building ARM64 image with Dockerfile.secure...
                 - docker build --platform linux/arm64 -f Dockerfile.secure -t $IMAGE_REPO_NAME:$IMAGE_TAG .
