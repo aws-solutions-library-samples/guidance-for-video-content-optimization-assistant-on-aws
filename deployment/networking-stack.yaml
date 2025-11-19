@@ -223,7 +223,7 @@ Resources:
       FunctionName: !Sub "${ProjectName}-parameter-creator"
       Handler: index.handler
       Role: !GetAtt ParameterCreatorRole.Arn
-      Runtime: python3.9
+      Runtime: python3.12
       Timeout: 60
       Code:
         ZipFile: |
@@ -395,6 +395,200 @@ Resources:
             method.response.header.Access-Control-Allow-Methods: false
             method.response.header.Access-Control-Allow-Origin: false
 
+  # ========================================================================
+  # LAMBDA MODULE - API Handler Function
+  # ========================================================================
+
+  # Lambda Execution Role
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${AWS::StackName}-lambda-execution-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: LambdaExecutionPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: AgentCoreInvocation
+                Effect: Allow
+                Action:
+                  - bedrock-agentcore:InvokeAgentRuntime
+                  - bedrock-agentcore:ListAgentRuntimes
+                Resource: "*"
+              - Sid: DynamoDBAccess
+                Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:DescribeTable
+                Resource: !GetAtt StreamingResultsTable.Arn
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-lambda-execution-role"
+        - Key: Project
+          Value: !Ref ProjectName
+
+  AgentCoreLambdaFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-agentcore-lambda"
+      Description: "Lambda function to proxy requests to AgentCore runtime"
+      Handler: index.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Runtime: python3.12
+      Timeout: 300
+      VpcConfig:
+        SecurityGroupIds:
+          - !Ref SecurityGroup
+        SubnetIds:
+          - !Ref PrivateSubnet
+      Environment:
+        Variables:
+          STREAMING_TABLE_NAME: !Ref StreamingResultsTable
+      Code:
+        ZipFile: |
+          import json
+          import boto3
+          import uuid
+          import logging
+          import os
+          from datetime import datetime, timedelta
+
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+
+          def get_agent_runtime_arn():
+              """Dynamically look up the AgentCore runtime ARN by name."""
+              try:
+                  client = boto3.client('bedrock-agentcore')
+                  response = client.list_agent_runtimes()
+                  
+                  for runtime in response.get('agentRuntimeSummaries', []):
+                      if runtime.get('agentRuntimeName') == 'videoEngagementAgentRuntime':
+                          return runtime.get('agentRuntimeArn')
+                  
+                  raise ValueError("AgentCore runtime 'videoEngagementAgentRuntime' not found")
+              except Exception as e:
+                  logger.error(f"Failed to lookup AgentCore runtime: {e}")
+                  raise
+
+          def handler(event, context):
+              logger.info(f"Received event: {json.dumps(event)}")
+              
+              try:
+                  # Parse request body
+                  if 'body' in event:
+                      if isinstance(event['body'], str):
+                          body = json.loads(event['body'])
+                      else:
+                          body = event['body']
+                  else:
+                      body = event
+                  
+                  # Dynamically get runtime ARN
+                  runtime_arn = get_agent_runtime_arn()
+                  logger.info(f"Using runtime ARN: {runtime_arn}")
+                  
+                  # Initialize AgentCore client
+                  client = boto3.client('bedrock-agentcore')
+                  
+                  # Forward the entire body to AgentCore
+                  payload = json.dumps(body).encode('utf-8')
+                  session_id = str(uuid.uuid4())
+                  trace_id = str(uuid.uuid4()).replace('-', '')[:32]
+                  
+                  response = client.invoke_agent_runtime(
+                      agentRuntimeArn=runtime_arn,
+                      runtimeSessionId=session_id,
+                      traceId=trace_id,
+                      payload=payload
+                  )
+                  
+                  response_body = response['response'].read().decode('utf-8')
+                  
+                  # Store result in DynamoDB for potential streaming pickup
+                  try:
+                      dynamodb = boto3.resource('dynamodb')
+                      table_name = os.environ.get('STREAMING_TABLE_NAME', 'streaming-results')
+                      table = dynamodb.Table(table_name)
+                      
+                      # Store with TTL (24 hours from now)
+                      ttl = int((datetime.utcnow() + timedelta(hours=24)).timestamp())
+                      
+                      table.put_item(
+                          Item={
+                              'session_id': session_id,
+                              'response': response_body,
+                              'timestamp': datetime.utcnow().isoformat(),
+                              'ttl': ttl
+                          }
+                      )
+                      logger.info(f"Stored response in DynamoDB with session_id: {session_id}")
+                  except Exception as e:
+                      logger.warning(f"Failed to store in DynamoDB: {e}")
+                  
+                  return {
+                      'statusCode': 200,
+                      'headers': {
+                          'Content-Type': 'application/json',
+                          'Access-Control-Allow-Origin': '*'
+                      },
+                      'body': response_body,
+                      'isBase64Encoded': False
+                  }
+                  
+              except Exception as e:
+                  logger.error(f"Lambda function error: {str(e)}")
+                  return {
+                      'statusCode': 500,
+                      'headers': {
+                          'Content-Type': 'application/json',
+                          'Access-Control-Allow-Origin': '*'
+                      },
+                      'body': json.dumps({'error': f'Internal server error: {str(e)}'}),
+                      'isBase64Encoded': False
+                  }
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-agentcore-lambda"
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # POST Method
+  AnalyzePostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestAPI
+      ResourceId: !Ref AnalyzeResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AgentCoreLambdaFunction.Arn}/invocations"
+      MethodResponses:
+        - StatusCode: 200
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Origin: false
+
+  # Lambda Permission for API Gateway
+  LambdaInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AgentCoreLambdaFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${RestAPI}/*/*"
+
   APIKey:
     Type: AWS::ApiGateway::ApiKey
     Properties:
@@ -430,6 +624,96 @@ Resources:
       KeyId: !Ref APIKey
       KeyType: API_KEY
       UsagePlanId: !Ref UsagePlan
+
+  # API Gateway Deployment
+  APIDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - AnalyzePostMethod
+      - AnalyzeOptionsMethod
+    Properties:
+      RestApiId: !Ref RestAPI
+      StageName: "prod"
+      Description: "Production deployment for video engagement optimizer API"
+
+  # Custom resource to associate usage plan with API stage
+  UsagePlanAssociationRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: APIGatewayAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - apigateway:GET
+                  - apigateway:PATCH
+                Resource: "*"
+
+  UsagePlanAssociationFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-usage-plan-association"
+      Handler: index.handler
+      Role: !GetAtt UsagePlanAssociationRole.Arn
+      Runtime: python3.12
+      Timeout: 60
+      Code:
+        ZipFile: |
+          import boto3
+          import cfnresponse
+          
+          def handler(event, context):
+              try:
+                  if event['RequestType'] == 'Delete':
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+                      return
+                  
+                  usage_plan_id = event['ResourceProperties']['UsagePlanId']
+                  rest_api_id = event['ResourceProperties']['RestApiId']
+                  stage_name = event['ResourceProperties']['StageName']
+                  
+                  client = boto3.client('apigateway')
+                  
+                  # Associate usage plan with API stage
+                  client.update_usage_plan(
+                      usagePlanId=usage_plan_id,
+                      patchOperations=[{
+                          'op': 'add',
+                          'path': '/apiStages',
+                          'value': f'{rest_api_id}:{stage_name}'
+                      }]
+                  )
+                  
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, {
+                      'UsagePlanId': usage_plan_id,
+                      'ApiStage': f'{rest_api_id}:{stage_name}'
+                  })
+                  
+              except Exception as e:
+                  if 'cannot reference multiple Usage Plans' in str(e):
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+                  else:
+                      cfnresponse.send(event, context, cfnresponse.FAILED, {'Error': str(e)})
+
+  UsagePlanAssociation:
+    Type: Custom::UsagePlanAssociation
+    DependsOn: APIDeployment
+    Properties:
+      ServiceToken: !GetAtt UsagePlanAssociationFunction.Arn
+      UsagePlanId: !Ref UsagePlan
+      RestApiId: !Ref RestAPI
+      StageName: "prod"
 
 # ============================================================================
 # OUTPUTS SECTION
@@ -494,3 +778,21 @@ Outputs:
     Value: !Ref ProjectName
     Export:
       Name: !Sub "${AWS::StackName}-ProjectName"
+
+  LambdaFunctionArn:
+    Description: "Lambda function ARN"
+    Value: !GetAtt AgentCoreLambdaFunction.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-LambdaFunctionArn"
+
+  APIEndpoint:
+    Description: "API Gateway endpoint URL"
+    Value: !Sub "https://${RestAPI}.execute-api.${AWS::Region}.amazonaws.com/prod"
+    Export:
+      Name: !Sub "${AWS::StackName}-APIEndpoint"
+
+  AnalyzeEndpoint:
+    Description: "Analyze endpoint URL"
+    Value: !Sub "https://${RestAPI}.execute-api.${AWS::Region}.amazonaws.com/prod/analyze"
+    Export:
+      Name: !Sub "${AWS::StackName}-AnalyzeEndpoint"

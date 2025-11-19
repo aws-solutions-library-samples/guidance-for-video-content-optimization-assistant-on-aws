@@ -350,7 +350,7 @@ Resources:
       Description: "Triggers CodeBuild projects as CloudFormation custom resource"
       Handler: index.handler
       Role: !GetAtt CustomResourceRole.Arn
-      Runtime: python3.9
+      Runtime: python3.12
       Timeout: 900
       Code:
         ZipFile: |
@@ -475,10 +475,32 @@ Resources:
           - Name: STACK_NAME
             Value: !Ref AWS::StackName
       Source:
-        Type: GITHUB
-        Location: https://github.com/aws-solutions-library-samples/guidance-for-video-content-optimization-assistant-on-aws.git
-        GitCloneDepth: 1
-        BuildSpec: source/backend/buildspec.yml
+        Type: NO_SOURCE
+        BuildSpec: |
+          version: 0.2
+          phases:
+            pre_build:
+              commands:
+                - echo Logging in to Amazon ECR...
+                - aws ecr get-login-password --region $AWS_DEFAULT_REGION | docker login --username AWS --password-stdin $AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com
+                - echo Cloning repository...
+                - git clone https://github.com/aws-solutions-library-samples/guidance-for-video-content-optimization-assistant-on-aws.git repo
+                - cd repo
+            build:
+              commands:
+                - echo Build started on `date`
+                - echo Building the Docker image for brand voice agent ARM64...
+                - cd source/backend
+                - ls -la
+                - echo Building ARM64 image with Dockerfile.secure...
+                - docker build --platform linux/arm64 -f Dockerfile.secure -t $IMAGE_REPO_NAME:$IMAGE_TAG .
+                - docker tag $IMAGE_REPO_NAME:$IMAGE_TAG $AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com/$IMAGE_REPO_NAME:$IMAGE_TAG
+            post_build:
+              commands:
+                - echo Build completed on `date`
+                - echo Pushing the Docker image...
+                - docker push $AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com/$IMAGE_REPO_NAME:$IMAGE_TAG
+                - echo ARM64 Docker image pushed successfully
       Tags:
         - Key: Name
           Value: !Sub "${AWS::StackName}-brand-voice-build"

@@ -122,9 +122,10 @@ cd guidance-for-video-content-optimization-assistant-on-aws
 
 2. Deploy the CloudFormation stacks:
 
+**Note: you must replace YOUR_YOUTUBE_API_KEY with a valid YouTube key**
+
 ```bash
 # Deploy networking stack (VPC, API Gateway, DynamoDB, Parameter Store)
-** NOTE: you must replace YOUR_YOUTUBE_API_KEY with a valid YouTube key **
 aws cloudformation deploy \
   --template-file deployment/networking-stack.yaml \
   --stack-name video-engagement-optimizer-networking \
