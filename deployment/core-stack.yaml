@@ -1,0 +1,560 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: "Video Engagement Optimizer - Core Infrastructure (AgentCore, Lambda, ECR)"
+
+# ============================================================================
+# PARAMETERS SECTION
+# ============================================================================
+Parameters:
+  NetworkingStackName:
+    Type: String
+    Description: "Name of the networking stack to import values from"
+    Default: "video-engagement-optimizer-networking"
+
+  AgentName:
+    Type: String
+    Default: "BrandVoiceAgent"
+    Description: "Name for the agent runtime"
+    AllowedPattern: "^[a-zA-Z][a-zA-Z0-9_]{0,47}$"
+    ConstraintDescription: "Must start with a letter, max 48 characters, alphanumeric and underscores only"
+
+  ImageTag:
+    Type: String
+    Default: "latest"
+    Description: "Tag for the Docker image"
+
+  NetworkMode:
+    Type: String
+    Default: "VPC"
+    Description: "Network mode for AgentCore resources"
+    AllowedValues:
+      - PUBLIC
+      - VPC
+
+# ============================================================================
+# METADATA SECTION
+# ============================================================================
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: "Stack Configuration"
+        Parameters:
+          - NetworkingStackName
+      - Label:
+          default: "Agent Configuration"
+        Parameters:
+          - AgentName
+          - NetworkMode
+      - Label:
+          default: "Container Configuration"
+        Parameters:
+          - ImageTag
+    ParameterLabels:
+      NetworkingStackName:
+        default: "Networking Stack Name"
+      AgentName:
+        default: "Agent Name"
+      NetworkMode:
+        default: "Network Mode"
+      ImageTag:
+        default: "Image Tag"
+
+# ============================================================================
+# RESOURCES SECTION
+# ============================================================================
+Resources:
+  # ========================================================================
+  # ECR MODULE - Container Registry
+  # ========================================================================
+
+  ECRRepository:
+    Type: AWS::ECR::Repository
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      RepositoryName: "video-engagement-optimizer-core-video-engagement-agent"
+      ImageTagMutability: MUTABLE
+      EmptyOnDelete: true
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      RepositoryPolicyText:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowPullFromAccount
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root"
+            Action:
+              - ecr:BatchGetImage
+              - ecr:GetDownloadUrlForLayer
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-ecr-repository"
+        - Key: StackName
+          Value: !Ref AWS::StackName
+
+  # ========================================================================
+  # IAM MODULE - Security and Permissions
+  # ========================================================================
+
+  # Agent Execution Role
+  AgentExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${AWS::StackName}-agent-execution-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AssumeRolePolicy
+            Effect: Allow
+            Principal:
+              Service: bedrock-agentcore.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub "arn:aws:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:*"
+      Policies:
+        - PolicyName: AgentCoreExecutionPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ECRImageAccess
+                Effect: Allow
+                Action:
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:BatchCheckLayerAvailability
+                Resource: !GetAtt ECRRepository.Arn
+              - Sid: ECRTokenAccess
+                Effect: Allow
+                Action:
+                  - ecr:GetAuthorizationToken
+                Resource: "*"
+              - Sid: CloudWatchLogs
+                Effect: Allow
+                Action:
+                  - logs:DescribeLogStreams
+                  - logs:CreateLogGroup
+                  - logs:DescribeLogGroups
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: "*"
+              - Sid: BedrockModelInvocation
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                Resource: "*"
+              - Sid: ParameterStoreAccess
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                Resource: 
+                  - !Sub 
+                    - "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/*"
+                    - ProjectName: 
+                        Fn::ImportValue: !Sub "${NetworkingStackName}-ProjectName"
+                  - !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/video-engagement-optimizer/*"
+              - Sid: KMSAccess
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:DescribeKey
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    kms:ViaService: 
+                      - !Sub "ssm.${AWS::Region}.amazonaws.com"
+              - Sid: DynamoDBAccess
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                  - dynamodb:DescribeTable
+                Resource:
+                  - !Sub 
+                    - "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${StreamingTableName}"
+                    - StreamingTableName:
+                        Fn::ImportValue: !Sub "${NetworkingStackName}-StreamingTableName"
+                  - !Sub 
+                    - "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${CacheTableName}"
+                    - CacheTableName:
+                        Fn::ImportValue: !Sub "${NetworkingStackName}-CacheTableName"
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-agent-execution-role"
+        - Key: StackName
+          Value: !Ref AWS::StackName
+
+  # CodeBuild Service Role
+  CodeBuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${AWS::StackName}-codebuild-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codebuild.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: CodeBuildPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: CloudWatchLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/*"
+              - Sid: ECRAccess
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:BatchGetImage
+                  - ecr:GetAuthorizationToken
+                  - ecr:PutImage
+                  - ecr:InitiateLayerUpload
+                  - ecr:UploadLayerPart
+                  - ecr:CompleteLayerUpload
+                Resource:
+                  - !GetAtt ECRRepository.Arn
+                  - "*"
+
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-codebuild-role"
+        - Key: StackName
+          Value: !Ref AWS::StackName
+
+  # Lambda Execution Role
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${AWS::StackName}-lambda-execution-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns: !If
+        - IsPublicNetwork
+        - - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: LambdaExecutionPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: AgentCoreInvocation
+                Effect: Allow
+                Action:
+                  - bedrock-agentcore:InvokeAgentRuntime
+                  - bedrock-agentcore:ListAgentRuntimes
+                Resource: "*"
+              - Sid: DynamoDBAccess
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                  - dynamodb:DescribeTable
+                Resource:
+                  - !Sub 
+                    - "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${StreamingTableName}"
+                    - StreamingTableName:
+                        Fn::ImportValue: !Sub "${NetworkingStackName}-StreamingTableName"
+              - Sid: ParameterStoreAccess
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                Resource:
+                  - !Sub 
+                    - "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/*"
+                    - ProjectName:
+                        Fn::ImportValue: !Sub "${NetworkingStackName}-ProjectName"
+                  - !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/video-engagement-optimizer/*"
+              - Sid: KMSAccess
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:DescribeKey
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    kms:ViaService: 
+                      - !Sub "ssm.${AWS::Region}.amazonaws.com"
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-lambda-execution-role"
+        - Key: StackName
+          Value: !Ref AWS::StackName
+
+  # Custom Resource Role
+  CustomResourceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${AWS::StackName}-custom-resource-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: CustomResourcePolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: CodeBuildAccess
+                Effect: Allow
+                Action:
+                  - codebuild:StartBuild
+                  - codebuild:BatchGetBuilds
+                  - codebuild:BatchGetProjects
+                Resource: !GetAtt AgentImageBuildProject.Arn
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-custom-resource-role"
+        - Key: StackName
+          Value: !Ref AWS::StackName
+
+  # ========================================================================
+  # LAMBDA MODULE - Custom Resources and API Handler
+  # ========================================================================
+
+  CodeBuildTriggerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-codebuild-trigger"
+      Description: "Triggers CodeBuild projects as CloudFormation custom resource"
+      Handler: index.handler
+      Role: !GetAtt CustomResourceRole.Arn
+      Runtime: python3.9
+      Timeout: 900
+      Code:
+        ZipFile: |
+          import boto3
+          import cfnresponse
+          import json
+          import logging
+          import time
+
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+
+          def handler(event, context):
+              logger.info('Received event: %s', json.dumps(event))
+
+              try:
+                  if event['RequestType'] == 'Delete':
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+                      return
+
+                  project_name = event['ResourceProperties']['ProjectName']
+                  wait_for_completion = event['ResourceProperties'].get('WaitForCompletion', 'true').lower() == 'true'
+
+                  logger.info(f"Attempting to start CodeBuild project: {project_name}")
+                  logger.info(f"Wait for completion: {wait_for_completion}")
+
+                  # Start the CodeBuild project
+                  codebuild = boto3.client('codebuild')
+
+                  # First, verify the project exists
+                  try:
+                      project_info = codebuild.batch_get_projects(names=[project_name])
+                      if not project_info['projects']:
+                          raise Exception(f"CodeBuild project '{project_name}' not found")
+                      logger.info(f"CodeBuild project '{project_name}' found")
+                  except Exception as e:
+                      logger.error(f"Error checking project existence: {str(e)}")
+                      raise
+
+                  response = codebuild.start_build(projectName=project_name)
+                  build_id = response['build']['id']
+
+                  logger.info(f"Successfully started build: {build_id}")
+
+                  if not wait_for_completion:
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {
+                          'BuildId': build_id,
+                          'Status': 'STARTED'
+                      })
+                      return
+
+                  # Wait for the build to complete
+                  max_wait_time = context.get_remaining_time_in_millis() / 1000 - 30  # Leave 30s buffer
+                  start_time = time.time()
+
+                  while True:
+                      if time.time() - start_time > max_wait_time:
+                          error_message = f"Build {build_id} timed out"
+                          logger.error(error_message)
+                          cfnresponse.send(event, context, cfnresponse.FAILED, {'Error': error_message})
+                          return
+
+                      build_response = codebuild.batch_get_builds(ids=[build_id])
+                      build_status = build_response['builds'][0]['buildStatus']
+
+                      if build_status == 'SUCCEEDED':
+                          logger.info(f"Build {build_id} succeeded")
+                          cfnresponse.send(event, context, cfnresponse.SUCCESS, {
+                              'BuildId': build_id,
+                              'Status': build_status
+                          })
+                          return
+                      elif build_status in ['FAILED', 'FAULT', 'STOPPED', 'TIMED_OUT']:
+                          error_message = f"Build {build_id} failed with status: {build_status}"
+                          logger.error(error_message)
+                          cfnresponse.send(event, context, cfnresponse.FAILED, {
+                              'Error': error_message,
+                              'BuildId': build_id
+                          })
+                          return
+
+                      logger.info(f"Build {build_id} status: {build_status}")
+                      time.sleep(30)  # Check every 30 seconds
+
+              except Exception as e:
+                  logger.error('Error: %s', str(e))
+                  cfnresponse.send(event, context, cfnresponse.FAILED, {
+                      'Error': str(e)
+                  })
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-codebuild-trigger"
+        - Key: StackName
+          Value: !Ref AWS::StackName
+
+  # ========================================================================
+  # CODEBUILD MODULE - Container Image Building
+  # ========================================================================
+
+  AgentImageBuildProject:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: !Sub "${AWS::StackName}-brand-voice-agent-build"
+      Description: !Sub "Build brand voice agent Docker image for ${AWS::StackName}"
+      ServiceRole: !GetAtt CodeBuildRole.Arn
+      Artifacts:
+        Type: NO_ARTIFACTS
+      Environment:
+        Type: ARM_CONTAINER
+        ComputeType: BUILD_GENERAL1_LARGE
+        Image: aws/codebuild/amazonlinux2-aarch64-standard:3.0
+        PrivilegedMode: true
+        EnvironmentVariables:
+          - Name: AWS_DEFAULT_REGION
+            Value: !Ref AWS::Region
+          - Name: AWS_ACCOUNT_ID
+            Value: !Ref AWS::AccountId
+          - Name: IMAGE_REPO_NAME
+            Value: !Ref ECRRepository
+          - Name: IMAGE_TAG
+            Value: !Ref ImageTag
+          - Name: STACK_NAME
+            Value: !Ref AWS::StackName
+      Source:
+        Type: GITHUB
+        Location: https://github.com/aws-solutions-library-samples/guidance-for-video-content-optimization-assistant-on-aws.git
+        GitCloneDepth: 1
+        BuildSpec: source/backend/buildspec.yml
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-brand-voice-build"
+        - Key: StackName
+          Value: !Ref AWS::StackName
+
+  # CUSTOM RESOURCE - Trigger Image Build
+  TriggerImageBuild:
+    Type: Custom::CodeBuildTrigger
+    DependsOn:
+      - ECRRepository
+      - AgentImageBuildProject
+      - CodeBuildTriggerFunction
+    Properties:
+      ServiceToken: !GetAtt CodeBuildTriggerFunction.Arn
+      ProjectName: !Ref AgentImageBuildProject
+      WaitForCompletion: "true"
+
+  # ========================================================================
+  # AGENTCORE MODULE - Runtime
+  # ========================================================================
+
+  # AgentCore Runtime
+  AgentRuntime:
+    Type: AWS::BedrockAgentCore::Runtime
+    DependsOn: TriggerImageBuild
+    Properties:
+      AgentRuntimeName: "videoEngagementAgentRuntime"
+      AgentRuntimeArtifact:
+        ContainerConfiguration:
+          ContainerUri: !Sub "${ECRRepository.RepositoryUri}:${ImageTag}"
+      RoleArn: !GetAtt AgentExecutionRole.Arn
+      NetworkConfiguration:
+        NetworkMode: !If [IsPublicNetwork, "PUBLIC", "VPC"]
+        NetworkModeConfig: !If
+          - IsPublicNetwork
+          - !Ref AWS::NoValue
+          - SecurityGroups:
+              - Fn::ImportValue: !Sub "${NetworkingStackName}-SecurityGroupId"
+            Subnets:
+              - Fn::ImportValue: !Sub "${NetworkingStackName}-PrivateSubnetId"
+      EnvironmentVariables:
+        AWS_DEFAULT_REGION: !Ref AWS::Region
+        DEPLOYMENT_VERSION: "3"
+      Description: !Sub "Brand voice analysis agent runtime for ${AWS::StackName}"
+
+# ============================================================================
+# CONDITIONS
+# ============================================================================
+Conditions:
+  IsPublicNetwork: !Equals [!Ref NetworkMode, "PUBLIC"]
+
+# ============================================================================
+# OUTPUTS SECTION
+# ============================================================================
+Outputs:
+  AgentRuntimeId:
+    Description: "ID of the created agent runtime"
+    Value: !GetAtt AgentRuntime.AgentRuntimeId
+    Export:
+      Name: !Sub "${AWS::StackName}-AgentRuntimeId"
+
+  AgentRuntimeArn:
+    Description: "ARN of the created agent runtime"
+    Value: !GetAtt AgentRuntime.AgentRuntimeArn
+    Export:
+      Name: !Sub "${AWS::StackName}-AgentRuntimeArn"
+
+  ECRRepositoryUri:
+    Description: "ECR repository URI"
+    Value: !GetAtt ECRRepository.RepositoryUri
+    Export:
+      Name: !Sub "${AWS::StackName}-ECRRepositoryUri"
+
+  LambdaExecutionRoleArn:
+    Description: "Lambda execution role ARN"
+    Value: !GetAtt LambdaExecutionRole.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-LambdaExecutionRoleArn"

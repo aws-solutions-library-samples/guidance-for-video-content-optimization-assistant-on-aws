@@ -1,214 +1,301 @@
-# Guidance Title (required)
+# Guidance for Video Engagement Optimizer on AWS
 
-The Guidance title should be consistent with the title established first in Alchemy.
+## Table of Contents
 
-**Example:** *Guidance for Product Substitutions on AWS*
-
-This title correlates exactly to the Guidance it’s linked to, including its corresponding sample code repository. 
-
-
-## Table of Contents (required)
-
-List the top-level sections of the README template, along with a hyperlink to the specific section.
-
-### Required
-
-1. [Overview](#overview-required)
+1. [Overview](#overview)
     - [Cost](#cost)
-2. [Prerequisites](#prerequisites-required)
-    - [Operating System](#operating-system-required)
-3. [Deployment Steps](#deployment-steps-required)
-4. [Deployment Validation](#deployment-validation-required)
-5. [Running the Guidance](#running-the-guidance-required)
-6. [Next Steps](#next-steps-required)
-7. [Cleanup](#cleanup-required)
-8. [Notices](#notices-optional)
+2. [Prerequisites](#prerequisites)
+    - [Operating System](#operating-system)
+3. [Deployment Steps](#deployment-steps)
+4. [Deployment Validation](#deployment-validation)
+5. [Running the Guidance](#running-the-guidance)
+6. [Next Steps](#next-steps)
+7. [Cleanup](#cleanup)
+8. [FAQ, known issues, additional considerations, and limitations](#faq-known-issues-additional-considerations-and-limitations)
+9. [Notices](#notices)
+10. [Authors](#authors)
 
-***Optional***
+## Overview
 
-8. [FAQ, known issues, additional considerations, and limitations](#faq-known-issues-additional-considerations-and-limitations-optional)
-9. [Revisions](#revisions-optional)
-10. [Authors](#authors-optional)
+This Guidance helps YouTube creators, content marketers, and brand strategists understand and optimize their video channel engagement through AI-powered analysis. The system analyzes channel content to identify brand voice characteristics and compares top-performing versus bottom-performing videos, providing actionable insights to improve engagement.
 
-## Overview (required)
+**Why did we build this Guidance?**
 
-1. Provide a brief overview explaining the what, why, or how of your Guidance. You can answer any one of the following to help you write this:
+Content creators often struggle to understand what makes their videos successful. This Guidance uses generative AI as a video engagement consultant to analyze video metadata (titles, descriptions, hashtags, posting schedules) across a channel's recent content. It identifies patterns that drive engagement and providing specific recommendations for improvement.
 
-    - **Why did you build this Guidance?**
-    - **What problem does this Guidance solve?**
+**Architecture Overview**
 
-2. Include the architecture diagram image, as well as the steps explaining the high-level overview and flow of the architecture. 
-    - To add a screenshot, create an ‘assets/images’ folder in your repository and upload your screenshot to it. Then, using the relative file path, add it to your README. 
+![Architecture Diagram](assets/video_engagement_optimizer_architecture.png)
 
-### Cost ( required )
+The architecture implements the following workflow:
 
-This section is for a high-level cost estimate. Think of a likely straightforward scenario with reasonable assumptions based on the problem the Guidance is trying to solve. Provide an in-depth cost breakdown table in this section below ( you should use AWS Pricing Calculator to generate cost breakdown ).
+1. **User Input**: User enters a YouTube channel name through the web interface
+2. **API Gateway**: Routes requests to Lambda functions that invoke AI agents
+3. **Bedrock AgentCore**: Hosts Strands Agent SDK-based AI agents that orchestrate the analysis
+4. **YouTube API Integration**: Agents retrieve channel data, video metadata, and engagement metrics
+5. **DynamoDB Cache**: Stores API responses to minimize YouTube API quota consumption
+6. **Streaming Response**: Results are streamed back to the user interface via polling mechanism
+7. **Analysis Output**: User receives comprehensive brand voice report or channel assessment with actionable recommendations
 
-Start this section with the following boilerplate text:
+The system provides two analysis types:
+- **Brand Voice Analysis**: Analyzes 15 recent videos to identify consistent brand characteristics
+- **Channel Assessment**: Compares top 5 and bottom 5 performing videos from the last 6 months to identify success patterns
 
-_You are responsible for the cost of the AWS services used while running this Guidance. As of <month> <year>, the cost for running this Guidance with the default settings in the <Default AWS Region (Most likely will be US East (N. Virginia)) > is approximately $<n.nn> per month for processing ( <nnnnn> records )._
+### Cost
 
-Replace this amount with the approximate cost for running your Guidance in the default Region. This estimate should be per month and for processing/serving resonable number of requests/entities.
+_You are responsible for the cost of the AWS services used while running this Guidance. As of November 2025, the cost for running this Guidance with the default settings in the US East (N. Virginia) Region is approximately **$62.18 per month** for processing **1,000 channel analyses**._The primary cost driver is Amazon Bedrock LLM use. Costs scale linearly with usage as all services are consumption-based.
 
-Suggest you keep this boilerplate text:
-_We recommend creating a [Budget](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html) through [AWS Cost Explorer](https://aws.amazon.com/aws-cost-management/aws-cost-explorer/) to help manage costs. Prices are subject to change. For full details, refer to the pricing webpage for each AWS service used in this Guidance._
+_We recommend creating a [Budget](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html) through [AWS Cost Explorer](https://aws.amazon.com/aws-cost-management/aws-cost-explorer/) to help manage costs. Prices are subject to change. For full details, refer to the pricing webpage for each AWS service used in this Guidance._
 
-### Sample Cost Table ( required )
+### Sample Cost Table
 
-**Note : Once you have created a sample cost table using AWS Pricing Calculator, copy the cost breakdown to below table and upload a PDF of the cost estimation on BuilderSpace. Do not add the link to the pricing calculator in the ReadMe.**
+The following table provides a sample cost breakdown for deploying this Guidance with the default parameters in the US East (N. Virginia) Region for one month, processing 1,000 channel analyses:
 
-The following table provides a sample cost breakdown for deploying this Guidance with the default parameters in the US East (N. Virginia) Region for one month.
+| AWS Service | Dimensions | Cost [USD] |
+| ----------- | ---------- | ---------- |
+| Amazon Bedrock (Claude Sonnet 4) | 11,445 input tokens + 1,825 output tokens per analysis × 1,000 analyses | $61.70 |
+| Amazon Bedrock AgentCore Runtime | 0.25 vCPU × 13.2 agent calls × 1,000 analyses | $0.23 |
+| AWS Lambda | 1,000 API requests × 128MB memory × 1 second duration | $0.01 |
+| Amazon DynamoDB | 1,000 analyses with caching (write/read operations) | $0.02 |
+| Amazon S3 | Storage for agent artifacts and logs | $0.08 |
+| AWS Systems Manager Parameter Store | Secure storage for YouTube API key | $0.00 |
+| Amazon ECR | Container registry for agent images | $0.05 |
+| Amazon CloudWatch Logs | Log ingestion and storage | $0.01 |
+| Amazon API Gateway | 1,000 REST API calls | $0.08 |
+| **Total** | | **$62.18** |
+| **Cost per Analysis** | | **$0.06** |
 
-| AWS service  | Dimensions | Cost [USD] |
-| ----------- | ------------ | ------------ |
-| Amazon API Gateway | 1,000,000 REST API calls per month  | $ 3.50month |
-| Amazon Cognito | 1,000 active users per month without advanced security feature | $ 0.00 |
+**Note**: This cost model assumes the current implementation without thumbnail analysis. Adding thumbnail analysis would increase costs by approximately 69% ($0.06 → $0.10 per analysis) due to additional image tokens processed by the foundation model.
 
-## Prerequisites (required)
+## Prerequisites
 
-### Operating System (required)
+### Operating System
 
-- Talk about the base Operating System (OS) and environment that can be used to run or deploy this Guidance, such as *Mac, Linux, or Windows*. Include all installable packages or modules required for the deployment. 
-- By default, assume Amazon Linux 2/Amazon Linux 2023 AMI as the base environment. All packages that are not available by default in AMI must be listed out.  Include the specific version number of the package or module.
+These deployment instructions are optimized to work on **macOS, Linux, and Windows**. 
 
-**Example:**
-“These deployment instructions are optimized to best work on **<Amazon Linux 2 AMI>**.  Deployment in another OS may require additional steps.”
+**Required Software:**
+- AWS CLI configured with appropriate credentials
+- Git
+- Node.js 18 or higher (for running the frontend locally)
 
-- Include install commands for packages, if applicable.
+**Verification Commands:**
+```bash
+# Verify AWS CLI is configured
+aws sts get-caller-identity
 
+# Verify Node.js version (for frontend)
+node --version
+```
 
-### Third-party tools (If applicable)
+### Third-party tools
 
-*List any installable third-party tools required for deployment.*
+**YouTube Data API v3 Key** (Required)
 
+You must obtain a YouTube Data API key from Google Cloud Console:
 
-### AWS account requirements (If applicable)
+1. Go to [Google Cloud Console](https://console.cloud.google.com/)
+2. Create a new project or select an existing one
+3. Enable the YouTube Data API v3
+4. Create credentials (API Key)
+5. Copy the API key for use during deployment
 
-*List out pre-requisites required on the AWS account if applicable, this includes enabling AWS regions, requiring ACM certificate.*
+### AWS account requirements
 
-**Example:** “This deployment requires you have public ACM certificate available in your AWS account”
+- **Service Quotas**: Ensure your account has sufficient quotas for Lambda concurrent executions, DynamoDB tables, and Bedrock AgentCore agents.
 
-**Example resources:**
-- ACM certificate 
-- DNS record
-- S3 bucket
-- VPC
-- IAM role with specific permissions
-- Enabling a Region or service etc.
+### Supported Regions
 
+This Guidance supports deployment in AWS Regions where Amazon Bedrock AgentCore is available. As of November 2025, this includes:
+- US East (N. Virginia) - `us-east-1`
+- US East (Ohio) - `us-east-2`
+- US West (Oregon) - `us-west-2`
+
+The deployment scripts default to your AWS CLI configured region but can be overridden with the `--region` flag.
 
-### aws cdk bootstrap (if sample code has aws-cdk)
+## Deployment Steps
+
+1. Clone the repository:
+```bash
+git clone https://github.com/aws-solutions-library-samples/guidance-for-video-content-optimization-assistant-on-aws.git
+cd guidance-for-video-content-optimization-assistant-on-aws
+```
 
-<If using aws-cdk, include steps for account bootstrap for new cdk users.>
+2. Deploy the CloudFormation stacks:
 
-**Example blurb:** “This Guidance uses aws-cdk. If you are using aws-cdk for first time, please perform the below bootstrapping....”
+```bash
+# Deploy networking stack (VPC, API Gateway, DynamoDB, Parameter Store)
+** NOTE: you must replace YOUR_YOUTUBE_API_KEY with a valid YouTube key **
+aws cloudformation deploy \
+  --template-file deployment/networking-stack.yaml \
+  --stack-name video-engagement-optimizer-networking \
+  --parameter-overrides YouTubeAPIKey=YOUR_YOUTUBE_API_KEY \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --region us-east-1
 
-### Service limits  (if applicable)
+# Deploy core stack (ECR, CodeBuild, AgentCore Runtime, Lambda)
+aws cloudformation deploy \
+  --template-file deployment/core-stack.yaml \
+  --stack-name video-engagement-optimizer-core \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --region us-east-1
+```
 
-<Talk about any critical service limits that affect the regular functioning of the Guidance. If the Guidance requires service limit increase, include the service name, limit name and link to the service quotas page.>
+**Note**: Deployment takes approximately 15 minutes. CodeBuild will automatically build and deploy the agent container image from the GitHub repository.
 
-### Supported Regions (if applicable)
+3. Test the API to validate deployment
 
-<If the Guidance is built for specific AWS Regions, or if the services used in the Guidance do not support all Regions, please specify the Region this Guidance is best suited for>
+```bash
+# Activate Python environment and install required Python package
+python -m venv .venv
+source .venv/bin/activate   # On Windows: .venv\Scripts\activate
+pip install requests
 
+# Run the API test
+python3 test_api.py @amazonwebservices
+```
+
+The test will automatically discover your API Gateway endpoint and API key, then perform a complete streaming analysis test.
+
+## Running the Guidance
+
+### Start the Web Interface
+
+1. Navigate to the frontend directory:
+```bash
+cd frontend
+```
 
-## Deployment Steps (required)
+2. Install Node.js dependencies (first time only):
+```bash
+npm install
+```
 
-Deployment steps must be numbered, comprehensive, and usable to customers at any level of AWS expertise. The steps must include the precise commands to run, and describe the action it performs.
+3. Start the frontend application:
 
-* All steps must be numbered.
-* If the step requires manual actions from the AWS console, include a screenshot if possible.
-* The steps must start with the following command to clone the repo. ```git clone xxxxxxx```
-* If applicable, provide instructions to create the Python virtual environment, and installing the packages using ```requirement.txt```.
-* If applicable, provide instructions to capture the deployed resource ARN or ID using the CLI command (recommended), or console action.
+**macOS/Linux/Windows:**
+```bash
+python3 start_frontend.py --region us-east-1
+```
 
- 
-**Example:**
+The script will:
+- Fetch the API Gateway configuration from your AWS account
+- Create a secure configuration file
+- Start the Next.js development server
+- Open your browser to http://localhost:3000
 
-1. Clone the repo using command ```git clone xxxxxxxxxx```
-2. cd to the repo folder ```cd <repo-name>```
-3. Install packages in requirements using command ```pip install requirement.txt```
-4. Edit content of **file-name** and replace **s3-bucket** with the bucket name in your account.
-5. Run this command to deploy the stack ```cdk deploy``` 
-6. Capture the domain name created by running this CLI command ```aws apigateway ............```
+### Analyze a YouTube Channel
 
+1. **Enter Channel Name**: In the web interface, enter a YouTube channel name (e.g., `@amazonwebservices`)
 
+2. **Select Analysis Type**:
+   - **Brand Voice Analysis**: Analyzes 15 most recent videos to identify brand characteristics
+   - **Channel Assessment**: Compares top 5 vs bottom 5 performing videos from the last 6 months
 
-## Deployment Validation  (required)
+3. **View Results**: The analysis streams in real-time, showing:
+   - Channel overview and statistics
+   - Brand voice characteristics or performance patterns
+   - Actionable recommendations organized by timeline (immediate, short-term, long-term)
+   - Specific examples from analyzed videos
 
-<Provide steps to validate a successful deployment, such as terminal output, verifying that the resource is created, status of the CloudFormation template, etc.>
+### Example Output
 
+**Brand Voice Analysis** identifies:
+- Consistent tone and messaging patterns
+- Content themes and topics
+- Posting schedule patterns
+- Hashtag and keyword strategies
 
-**Examples:**
+**Channel Assessment** provides:
+- Comparison of successful vs unsuccessful video characteristics
+- Specific recommendations for improvement
+- Action plan with immediate, 30-day, and 90-day steps
+- Data-driven insights based on actual performance metrics
 
-* Open CloudFormation console and verify the status of the template with the name starting with xxxxxx.
-* If deployment is successful, you should see an active database instance with the name starting with <xxxxx> in        the RDS console.
-*  Run the following CLI command to validate the deployment: ```aws cloudformation describe xxxxxxxxxxxxx```
+![Channel Assessment Screenshot](assets/channel_analysis_aws.png)
+![Action Plan Screenshot](assets/action_plan_1.png)
 
+## Next Steps
 
+### Production Considerations
 
-## Running the Guidance (required)
+1. **Enable API Authentication**: Add Amazon Cognito to secure the API Gateway endpoints
+2. **Set Up Monitoring**: Configure CloudWatch alarms for Lambda errors, DynamoDB throttling, and Bedrock quota limits
+3. **Implement Rate Limiting**: Add API Gateway usage plans to prevent abuse
+4. **Enable CORS**: Configure CORS settings in API Gateway for your production domain
+5. **Use Custom Domain**: Set up a custom domain name with ACM certificate for the API Gateway
 
-<Provide instructions to run the Guidance with the sample data or input provided, and interpret the output received.> 
+## Cleanup
 
-This section should include:
+To remove all resources created by this Guidance:
 
-* Guidance inputs
-* Commands to run
-* Expected output (provide screenshot if possible)
-* Output description
+```bash
+# Delete the stacks in reverse order
+aws cloudformation delete-stack \
+  --stack-name video-engagement-optimizer-core \
+  --region us-east-1
 
+aws cloudformation delete-stack \
+  --stack-name video-engagement-optimizer-networking \
+  --region us-east-1
+```
 
+Wait for each stack deletion to complete before proceeding to the next:
 
-## Next Steps (required)
+```bash
+# Monitor stack deletion status
+aws cloudformation describe-stacks \
+  --stack-name video-engagement-optimizer-core \
+  --region us-east-1 \
+  --query 'Stacks[0].StackStatus'
+```
 
-Provide suggestions and recommendations about how customers can modify the parameters and the components of the Guidance to further enhance it according to their requirements.
+The cleanup will automatically:
+- Delete Bedrock AgentCore agents
+- Remove Lambda functions
+- Delete API Gateway
+- Remove DynamoDB tables (including cached data)
+- Delete Parameter Store parameters
+- Remove ECR repositories and images
+- Delete IAM roles and policies
+- Remove CloudWatch log groups
 
+**Note**: Some VPC resources (VPC, subnets, security groups) may be retained to speed up stack deletion. These can be manually cleaned up later if needed.
 
-## Cleanup (required)
+## FAQ, known issues, additional considerations, and limitations
 
-- Include detailed instructions, commands, and console actions to delete the deployed Guidance.
-- If the Guidance requires manual deletion of resources, such as the content of an S3 bucket, please specify.
+### Known Issues
 
+**Issue**: YouTube API returns insufficient videos for analysis
+- **Resolution**: The system automatically falls back from 6 months to 12 months of data if fewer than 8 videos are found. Channels with very infrequent posting may still have insufficient data.
 
+**Issue**: Frontend shows "API configuration not found"
+- **Resolution**: Ensure you run `python3 start_frontend.py` from the `frontend/` directory, which automatically fetches the API Gateway URL from your AWS account
 
-## FAQ, known issues, additional considerations, and limitations (optional)
+### Additional Considerations
 
+- **Caching Strategy**: The DynamoDB cache stores YouTube API responses for 7 days to minimize API calls and costs. Clear the cache if you need fresh data for recently updated channels.
 
-**Known issues (optional)**
+- **YouTube API usage**: The YouTube API is free but provides a fixed number of API tokens per day. The system implements response caching for repeated analyses of the same channel to save on API token consumption.
 
-<If there are common known issues, or errors that can occur during the Guidance deployment, describe the issue and resolution steps here>
+- **Regional Availability**: This Guidance requires Amazon Bedrock AgentCore, which is only available in select regions. Verify service availability before deployment.
 
+- **Public API Endpoints**: The default deployment creates API Gateway endpoints authenticated with an API key. Implement user-based authentication via Cognito, securing the web UI, before production use.
 
-**Additional considerations (if applicable)**
+### Limitations
 
-<Include considerations the customer must know while using the Guidance, such as anti-patterns, or billing considerations.>
+- **Video Platform Support**: Currently supports YouTube only. Other platforms require additional API integrations.
+- **Analysis Depth**: Analyzes metadata only (titles, descriptions, engagement statistics, metadata). Does not analyze video content, thumbnails, or audio.
+- **Language Support**: Works best with English-language content. Other languages may produce less accurate results depending on the foundation model's training.
+- **Real-time Data**: Analysis is based on cached data (7-day TTL). Very recent videos or engagement changes may not be reflected immediately.
 
-**Examples:**
+### Feedback
 
-- “This Guidance creates a public AWS bucket required for the use-case.”
-- “This Guidance created an Amazon SageMaker notebook that is billed per hour irrespective of usage.”
-- “This Guidance creates unauthenticated public API endpoints.”
+For any feedback, questions, or suggestions, please use the [issues tab](https://github.com/aws-solutions-library-samples/guidance-for-video-engagement-optimizer-on-aws/issues) in this repository.
 
+## Notices
 
-Provide a link to the *GitHub issues page* for users to provide feedback.
+*Customers are responsible for making their own independent assessment of the information in this Guidance. This Guidance: (a) is for informational purposes only, (b) represents AWS current product offerings and practices, which are subject to change without notice, and (c) does not create any commitments or assurances from AWS and its affiliates, suppliers or licensors. AWS products or services are provided "as is" without warranties, representations, or conditions of any kind, whether express or implied. AWS responsibilities and liabilities to its customers are controlled by AWS agreements, and this Guidance is not part of, nor does it modify, any agreement between AWS and its customers.*
 
+## Authors
 
-**Example:** *“For any feedback, questions, or suggestions, please use the issues tab under this repo.”*
-
-## Revisions (optional)
-
-Document all notable changes to this project.
-
-Consider formatting this section based on Keep a Changelog, and adhering to Semantic Versioning.
-
-## Notices ( required )
-
-Include below mandatory legal disclaimer for Guidance
-
-*Customers are responsible for making their own independent assessment of the information in this Guidance. This Guidance: (a) is for informational purposes only, (b) represents AWS current product offerings and practices, which are subject to change without notice, and (c) does not create any commitments or assurances from AWS and its affiliates, suppliers or licensors. AWS products or services are provided “as is” without warranties, representations, or conditions of any kind, whether express or implied. AWS responsibilities and liabilities to its customers are controlled by AWS agreements, and this Guidance is not part of, nor does it modify, any agreement between AWS and its customers.*
-
-
-## Authors (optional)
-
-Name of code contributors
+- David Rostcheck - AWS Solutions Architect

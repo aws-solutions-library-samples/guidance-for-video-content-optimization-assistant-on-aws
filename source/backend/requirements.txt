@@ -1,0 +1,11 @@
+bedrock_agentcore>=0.1.1
+boto3>=1.39.16
+botocore>=1.39.16
+google_api_python_client>=2.176.0
+pydantic>=2.11.7
+pydantic_settings>=2.10.1
+pytest>=8.4.1
+requests>=2.32.4
+strands-agents>=1.1.0  # Tested with this version
+bedrock-agentcore>=0.1.1
+Pillow>=10.0.0  # For image processing

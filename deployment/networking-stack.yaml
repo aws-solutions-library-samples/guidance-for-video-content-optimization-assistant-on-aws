@@ -1,0 +1,496 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: "Video Engagement Optimizer - Networking Infrastructure (VPC, API Gateway)"
+
+# ============================================================================
+# PARAMETERS SECTION
+# ============================================================================
+Parameters:
+  ProjectName:
+    Type: String
+    Default: "video-engagement-optimizer"
+    Description: "Project name for resource naming"
+    AllowedPattern: "^[a-zA-Z][a-zA-Z0-9-]{0,47}$"
+    ConstraintDescription: "Must start with a letter, max 48 characters, alphanumeric and hyphens only"
+
+  YouTubeAPIKey:
+    Type: String
+    NoEcho: true
+    Description: "YouTube Data API v3 key"
+    MinLength: 1
+
+# ============================================================================
+# METADATA SECTION
+# ============================================================================
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: "Project Configuration"
+        Parameters:
+          - ProjectName
+          - YouTubeAPIKey
+    ParameterLabels:
+      ProjectName:
+        default: "Project Name"
+      YouTubeAPIKey:
+        default: "YouTube API Key"
+
+# ============================================================================
+# RESOURCES SECTION
+# ============================================================================
+Resources:
+  # ========================================================================
+  # VPC MODULE - Network Infrastructure
+  # ========================================================================
+  
+  VPC:
+    Type: AWS::EC2::VPC
+    DeletionPolicy: Retain
+    Properties:
+      CidrBlock: "10.0.0.0/16"
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-vpc"
+        - Key: Project
+          Value: !Ref ProjectName
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-igw"
+        - Key: Project
+          Value: !Ref ProjectName
+
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: "10.0.1.0/24"
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-public-subnet"
+        - Key: Project
+          Value: !Ref ProjectName
+
+  PrivateSubnet:
+    Type: AWS::EC2::Subnet
+    DeletionPolicy: Retain
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: "10.0.2.0/24"
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-private-subnet"
+        - Key: Project
+          Value: !Ref ProjectName
+
+  NATGatewayEIP:
+    Type: AWS::EC2::EIP
+    DependsOn: AttachGateway
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-nat-eip"
+        - Key: Project
+          Value: !Ref ProjectName
+
+  NATGateway:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NATGatewayEIP.AllocationId
+      SubnetId: !Ref PublicSubnet
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-nat-gateway"
+        - Key: Project
+          Value: !Ref ProjectName
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-public-rt"
+        - Key: Project
+          Value: !Ref ProjectName
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-private-rt"
+        - Key: Project
+          Value: !Ref ProjectName
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: AttachGateway
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: "0.0.0.0/0"
+      GatewayId: !Ref InternetGateway
+
+  PrivateRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: "0.0.0.0/0"
+      NatGatewayId: !Ref NATGateway
+
+  PublicSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  PrivateSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet
+      RouteTableId: !Ref PrivateRouteTable
+
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    DeletionPolicy: Retain
+    Properties:
+      GroupDescription: !Sub "Security group for ${ProjectName} Lambda functions"
+      VpcId: !Ref VPC
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: "0.0.0.0/0"
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-lambda-sg"
+        - Key: Project
+          Value: !Ref ProjectName
+
+  SecurityGroupSelfIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref SecurityGroup
+      IpProtocol: -1
+      SourceSecurityGroupId: !Ref SecurityGroup
+
+  # ========================================================================
+  # PARAMETER STORE MODULE - Secrets Management
+  # ========================================================================
+
+  # Custom resource to create SecureString parameter
+  ParameterCreatorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ParameterStorePolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssm:PutParameter
+                  - ssm:DeleteParameter
+                  - ssm:GetParameter
+                Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/*"
+
+  ParameterCreatorFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-parameter-creator"
+      Handler: index.handler
+      Role: !GetAtt ParameterCreatorRole.Arn
+      Runtime: python3.9
+      Timeout: 60
+      Code:
+        ZipFile: |
+          import boto3
+          import cfnresponse
+          import json
+          import logging
+
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+
+          def handler(event, context):
+              try:
+                  ssm = boto3.client('ssm')
+                  
+                  if event['RequestType'] == 'Delete':
+                      try:
+                          parameter_name = event['ResourceProperties']['ParameterName']
+                          ssm.delete_parameter(Name=parameter_name)
+                          logger.info(f"Deleted parameter: {parameter_name}")
+                      except Exception as e:
+                          logger.warning(f"Could not delete parameter: {e}")
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+                      return
+
+                  parameter_name = event['ResourceProperties']['ParameterName']
+                  parameter_value = event['ResourceProperties']['ParameterValue']
+                  parameter_type = event['ResourceProperties']['ParameterType']
+                  description = event['ResourceProperties'].get('Description', '')
+                  
+                  ssm.put_parameter(
+                      Name=parameter_name,
+                      Value=parameter_value,
+                      Type=parameter_type,
+                      Description=description,
+                      Overwrite=True
+                  )
+                  
+                  logger.info(f"Created/updated parameter: {parameter_name}")
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, {
+                      'ParameterName': parameter_name
+                  })
+                  
+              except Exception as e:
+                  logger.error(f"Error: {str(e)}")
+                  cfnresponse.send(event, context, cfnresponse.FAILED, {
+                      'Error': str(e)
+                  })
+
+  YouTubeAPIKeyParameter:
+    Type: Custom::SSMParameter
+    Properties:
+      ServiceToken: !GetAtt ParameterCreatorFunction.Arn
+      ParameterName: !Sub "/${ProjectName}/dev/youtube-api-key"
+      ParameterValue: !Ref YouTubeAPIKey
+      ParameterType: "SecureString"
+      Description: "YouTube Data API v3 key for video engagement optimizer"
+
+  LoggingControlParameter:
+    Type: Custom::SSMParameter
+    Properties:
+      ServiceToken: !GetAtt ParameterCreatorFunction.Arn
+      ParameterName: !Sub "/${ProjectName}/dev/enable-logging"
+      ParameterValue: "false"
+      ParameterType: "String"
+      Description: "Enable/disable agent logging output"
+
+  # ========================================================================
+  # DYNAMODB MODULE - Data Storage
+  # ========================================================================
+
+  StreamingResultsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: "streaming-results"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: "stream_id"
+          AttributeType: "S"
+        - AttributeName: "timestamp"
+          AttributeType: "S"
+      KeySchema:
+        - AttributeName: "stream_id"
+          KeyType: "HASH"
+        - AttributeName: "timestamp"
+          KeyType: "RANGE"
+      TimeToLiveSpecification:
+        AttributeName: "ttl"
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: "KMS"
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-streaming-results"
+        - Key: Project
+          Value: !Ref ProjectName
+
+  YouTubeCacheTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: "youtube-api-cache"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: "cache_key"
+          AttributeType: "S"
+      KeySchema:
+        - AttributeName: "cache_key"
+          KeyType: "HASH"
+      TimeToLiveSpecification:
+        AttributeName: "ttl"
+        Enabled: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-youtube-cache"
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # ========================================================================
+  # API GATEWAY MODULE - REST API
+  # ========================================================================
+
+  RestAPI:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Sub "${ProjectName}-api"
+      Description: !Sub "REST API for ${ProjectName}"
+      EndpointConfiguration:
+        Types:
+          - REGIONAL
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-api"
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # API Gateway Resource for /analyze
+  AnalyzeResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestAPI
+      ParentId: !GetAtt RestAPI.RootResourceId
+      PathPart: "analyze"
+
+  # OPTIONS Method for CORS
+  AnalyzeOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestAPI
+      ResourceId: !Ref AnalyzeResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        IntegrationResponses:
+          - StatusCode: 200
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,X-API-Key'"
+              method.response.header.Access-Control-Allow-Methods: "'POST,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+            ResponseTemplates:
+              application/json: ""
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+      MethodResponses:
+        - StatusCode: 200
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: false
+            method.response.header.Access-Control-Allow-Methods: false
+            method.response.header.Access-Control-Allow-Origin: false
+
+  APIKey:
+    Type: AWS::ApiGateway::ApiKey
+    Properties:
+      Name: !Sub "${ProjectName}-api-key"
+      Description: !Sub "API key for ${ProjectName}"
+      Enabled: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-api-key"
+        - Key: Project
+          Value: !Ref ProjectName
+
+  UsagePlan:
+    Type: AWS::ApiGateway::UsagePlan
+    Properties:
+      UsagePlanName: !Sub "${ProjectName}-usage-plan"
+      Description: !Sub "Usage plan for ${ProjectName}"
+      Throttle:
+        RateLimit: 100
+        BurstLimit: 200
+      Quota:
+        Limit: 10000
+        Period: DAY
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-usage-plan"
+        - Key: Project
+          Value: !Ref ProjectName
+
+  UsagePlanKey:
+    Type: AWS::ApiGateway::UsagePlanKey
+    Properties:
+      KeyId: !Ref APIKey
+      KeyType: API_KEY
+      UsagePlanId: !Ref UsagePlan
+
+# ============================================================================
+# OUTPUTS SECTION
+# ============================================================================
+Outputs:
+  VPCId:
+    Description: "VPC ID"
+    Value: !Ref VPC
+    Export:
+      Name: !Sub "${AWS::StackName}-VPCId"
+
+  PrivateSubnetId:
+    Description: "Private subnet ID"
+    Value: !Ref PrivateSubnet
+    Export:
+      Name: !Sub "${AWS::StackName}-PrivateSubnetId"
+
+  SecurityGroupId:
+    Description: "Security group ID"
+    Value: !Ref SecurityGroup
+    Export:
+      Name: !Sub "${AWS::StackName}-SecurityGroupId"
+
+  RestAPIId:
+    Description: "REST API ID"
+    Value: !Ref RestAPI
+    Export:
+      Name: !Sub "${AWS::StackName}-RestAPIId"
+
+  AnalyzeResourceId:
+    Description: "Analyze resource ID"
+    Value: !Ref AnalyzeResource
+    Export:
+      Name: !Sub "${AWS::StackName}-AnalyzeResourceId"
+
+  APIKeyId:
+    Description: "API Key ID"
+    Value: !Ref APIKey
+    Export:
+      Name: !Sub "${AWS::StackName}-APIKeyId"
+
+  UsagePlanId:
+    Description: "Usage Plan ID"
+    Value: !Ref UsagePlan
+    Export:
+      Name: !Sub "${AWS::StackName}-UsagePlanId"
+
+  StreamingTableName:
+    Description: "DynamoDB streaming results table name"
+    Value: !Ref StreamingResultsTable
+    Export:
+      Name: !Sub "${AWS::StackName}-StreamingTableName"
+
+  CacheTableName:
+    Description: "DynamoDB cache table name"
+    Value: !Ref YouTubeCacheTable
+    Export:
+      Name: !Sub "${AWS::StackName}-CacheTableName"
+
+  ProjectName:
+    Description: "Project name"
+    Value: !Ref ProjectName
+    Export:
+      Name: !Sub "${AWS::StackName}-ProjectName"
